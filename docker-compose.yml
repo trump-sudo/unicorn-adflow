@@ -1,0 +1,108 @@
+name: adflow
+
+x-app: &app
+  build: .
+  environment: &app-env
+    ADFLOW_DATABASE_URL: postgresql+asyncpg://adflow:adflow@postgres:5432/adflow
+    ADFLOW_EVENT_BUS: kafka
+    ADFLOW_PLATFORM: http
+    ADFLOW_KAFKA_BOOTSTRAP: kafka:9092
+    ADFLOW_REDIS_URL: redis://redis:6379/0
+    ADFLOW_SANDBOX_URL: http://sandbox:9000
+    ADFLOW_PLATFORM_TOKEN: sandbox-token
+    ADFLOW_PULL_INTERVAL_SECONDS: "10"
+    ADFLOW_SIM_SCALE: "30"
+  restart: unless-stopped
+
+services:
+  # Ad platforms + CRM simulation (Google Ads / Meta / TikTok shaped APIs) and the shared sim clock
+  sandbox:
+    <<: *app
+    command: ["uvicorn", "app.sandbox.http:app", "--host", "0.0.0.0", "--port", "9000"]
+    ports: ["9000:9000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')"]
+      interval: 5s
+      retries: 20
+
+  api:
+    <<: *app
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      sandbox: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      retries: 15
+
+  # Stream processor: Kafka -> idempotent ingestion -> circuit breaker
+  consumer:
+    <<: *app
+    command: ["python", "-m", "app.workers.consumer"]
+    environment:
+      <<: *app-env
+      ADFLOW_SEED_DEMO_DATA: "false"
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Celery worker + beat: scheduled platform/CRM pulls (and optional autopilot rebalance)
+  worker:
+    <<: *app
+    command: ["celery", "-A", "app.workers.celery_app:celery", "worker", "-B", "--loglevel=INFO", "--concurrency=2"]
+    environment:
+      <<: *app-env
+      ADFLOW_SEED_DEMO_DATA: "false"
+    depends_on:
+      api: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: adflow
+      POSTGRES_PASSWORD: adflow
+      POSTGRES_DB: adflow
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U adflow"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      retries: 20
+      start_period: 15s
+
+  tests:
+    build: .
+    profiles: ["test"]
+    command: ["pytest", "-q"]
+
+volumes:
+  pgdata:
