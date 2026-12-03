@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AdFlow · Ad Spend Control</title>
+  <meta name="color-scheme" content="dark">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <div id="demo-banner" class="banner" hidden>
+    Live demo: the real Python code (domain, use cases, platform sandbox) runs in your browser via WebAssembly.
+    Ad platforms and the CRM are a simulation; time runs fast. The full stack (FastAPI, Kafka, Celery, PostgreSQL) starts with <code>docker compose up</code>.
+  </div>
+  <div id="loader" class="loader" hidden>
+    <div class="spinner"></div>
+    <p id="loader-text">Starting Python in your browser…</p>
+  </div>
+
+  <header class="top">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <div>
+        <h1>AdFlow</h1>
+        <p class="muted">Ad spend control · Google Ads · Meta · TikTok · CRM</p>
+      </div>
+    </div>
+    <div class="clock-box">
+      <div><span class="muted small">Simulated time</span><div id="clock" class="clock">–</div></div>
+      <div id="demo-controls" class="row" hidden>
+        <button id="btn-play" class="btn">⏸ Pause</button>
+        <select id="speed" title="Simulation speed">
+          <option value="5">5 min / s</option>
+          <option value="30" selected>30 min / s</option>
+          <option value="120">2 h / s</option>
+        </select>
+      </div>
+      <button id="btn-sync" class="btn ghost" title="Pull platforms + CRM now">↻ Sync</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="plan-head">
+      <div>
+        <h2 id="plan-name">Loading…</h2>
+        <p class="muted" id="plan-meta"></p>
+      </div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi"><span class="label">Budget</span><span class="value" id="k-budget">–</span></div>
+      <div class="kpi"><span class="label">Spent (ledger)</span><span class="value" id="k-spend">–</span><span class="sub" id="k-spend-sub"></span></div>
+      <div class="kpi"><span class="label">Projected at end</span><span class="value" id="k-proj">–</span><span class="sub" id="k-proj-sub"></span></div>
+      <div class="kpi"><span class="label">Cost per qualified lead</span><span class="value" id="k-cpql">–</span><span class="sub" id="k-cpql-sub"></span></div>
+      <div class="kpi"><span class="label">Saved by circuit breaker</span><span class="value" id="k-saved">–</span><span class="sub" id="k-saved-sub"></span></div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="pacing">Pacing &amp; forecast</button>
+      <button class="tab" data-tab="leads">Leads &amp; budget</button>
+      <button class="tab" data-tab="breaker">Circuit breaker <span id="tab-inc" class="badge" hidden></span></button>
+      <button class="tab" data-tab="recon">Reconciliation</button>
+    </nav>
+
+    <!-- PACING -->
+    <section class="panel" id="panel-pacing">
+      <div class="card">
+        <div class="card-head">
+          <h3>Placements</h3>
+          <div class="legend small muted">
+            <span><i class="sw sw-actual"></i>Actual</span>
+            <span><i class="sw sw-expected"></i>Seasonal plan</span>
+            <span><i class="sw sw-linear"></i>Straight line</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Placement</th><th class="bar-col">Spend vs budget</th><th class="num">Pacing</th>
+              <th>Status</th><th>Runs out (seasonal)</th><th>Straight-line says</th></tr></thead>
+            <tbody id="pacing-rows"></tbody>
+          </table>
+        </div>
+        <p class="note small muted" id="pacing-note"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3 id="chart-title">Forecast</h3><span class="muted small">click a placement above</span></div>
+        <div id="chart" class="chart"></div>
+        <div class="legend small muted chart-legend">
+          <span><i class="sw sw-actual"></i>Actual cumulative</span>
+          <span><i class="sw sw-expected"></i>Seasonal plan</span>
+          <span><i class="sw sw-band"></i>Projection (±1σ)</span>
+          <span><i class="sw sw-cal"></i>Calendar day</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- LEADS -->
+    <section class="panel" id="panel-leads" hidden>
+      <div class="card">
+        <div class="card-head"><h3>Funnel, last 7 days</h3><span class="muted small">leads ≥ 2 h old (time to qualify)</span></div>
+        <div id="funnel-strip" class="funnel"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>By placement and creative</h3>
+          <span class="muted small">decisions use <b>qualified</b> leads, not raw leads</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Placement / creative</th><th class="num">Leads</th><th class="num">Passed filter</th>
+              <th class="num">Qualified</th><th class="num">Cost / lead</th><th class="num">Cost / qualified</th>
+              <th class="num">Cost / customer</th><th class="num">ROAS</th><th>Advice</th></tr></thead>
+            <tbody id="funnel-rows"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3>Budget reallocation</h3>
+          <div class="row"><span class="muted small" id="alloc-note"></span>
+            <button id="btn-rebalance" class="btn primary">Apply to platforms</button></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Placement</th><th class="num">Efficiency</th><th class="num">P(best)</th>
+              <th class="num">Remaining now</th><th class="num">Recommended</th><th class="num">Change</th><th>Why</th></tr></thead>
+            <tbody id="alloc-rows"></tbody>
+          </table>
+        </div>
+        <p class="note small muted">Money only moves from below-average to above-average sources, ±20% max per rebalance,
+          using a conservative (25th percentile) estimate; placements that already underdeliver get no extra budget.</p>
+        <p class="small" id="rebalance-status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Latest leads</h3><span class="muted small">junk filter on intake</span></div>
+        <ul id="lead-feed" class="feed"></ul>
+      </div>
+    </section>
+
+    <!-- BREAKER -->
+    <section class="panel" id="panel-breaker" hidden>
+      <div class="grid2">
+        <div class="card">
+          <div class="card-head"><h3>Campaigns on the platforms</h3></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Campaign</th><th>State</th><th class="num">Daily budget</th><th></th></tr></thead>
+            <tbody id="sb-rows"></tbody>
+          </table></div>
+          <p class="note small muted">“Attack” injects bot invalid traffic in the platform sandbox (spend ×8 for an hour).
+            The stream consumer compares each 15-minute window with the seasonal norm and pauses the campaign through the platform API at 5×.</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Incidents</h3></div>
+          <ul id="incidents" class="feed"></ul>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Live spend stream</h3><span class="muted small">5-minute buckets from the platforms</span></div>
+        <ul id="spend-feed" class="feed"></ul>
+      </div>
+    </section>
+
+    <!-- RECON -->
+    <section class="panel" id="panel-recon" hidden>
+      <section class="kpis small-kpis">
+        <div class="kpi"><span class="label">Provisional (intraday)</span><span class="value" id="r-prov">–</span></div>
+        <div class="kpi"><span class="label">Ledger (latest reports)</span><span class="value" id="r-ledger">–</span></div>
+        <div class="kpi"><span class="label">Restated</span><span class="value" id="r-delta">–</span></div>
+        <div class="kpi"><span class="label">Not final yet</span><span class="value" id="r-open">–</span></div>
+        <div class="kpi"><span class="label">Late revisions (&gt;72 h)</span><span class="value" id="r-late">–</span></div>
+      </section>
+      <div class="card">
+        <div class="card-head"><h3>Daily spend: provisional vs platform reports</h3><span class="muted small">last 10 days</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Day</th><th>Placement</th><th class="num">Provisional</th><th class="num">Reported</th>
+            <th class="num">Δ</th><th class="num">Versions</th><th>Last reason</th><th>Status</th></tr></thead>
+          <tbody id="recon-rows"></tbody>
+        </table></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="muted small">AdFlow · FastAPI · Kafka · Celery · PostgreSQL · <a href="docs" id="docs-link">API docs</a></footer>
+  <!--DEMO_SCRIPT-->
+  <script src="static/app.js"></script>
+</body>
+</html>
